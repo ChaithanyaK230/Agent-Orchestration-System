@@ -36,10 +36,25 @@ uv run pytest
 
 ### Phase 1: Agent architecture (Day 1–4)
 
-- [ ] `FakeLLM`, state, routing, graph. Run it from `cli.py` with in-memory checkpoints
-- [ ] Plan validator, scheduler, parallel specialists, reviewer, synthesis
-- [ ] Tool registry, then `web_search`, files, `db_query`, `http_request`, and `code_exec` with the sandbox
-- [ ] Real providers, router, fallback, budget, cost recording
+**1A: agents in the terminal**
+
+
+- [x] `FakeLLM`, state, routing, graph. Run it from `cli.py` with in-memory checkpoints
+- [x] Plan validator, scheduler, parallel specialists, reviewer, synthesis
+- [x] Tool registry, `file_read`, `file_write`
+- [x] `claude_cli` mode: real answers through your own Claude Code login (LLD §6.1)
+- [ ] `web_search` with Wikipedia: built, needs `WIKIPEDIA_CONTACT` in `.env` and one successful real run
+
+```bash
+cd backend
+uv run python -m app.cli "your request" --mode fake         # scripted, free
+uv run python -m app.cli "your request" --mode claude_cli   # real, uses your Claude plan
+```
+
+**1B: background service**
+
+- [ ] `db_query`, `http_request`, and `code_exec` with the sandbox
+- [ ] API-key providers (`live` mode), fallback, budget, `llm_calls` and `tool_calls` records
 - [ ] PostgreSQL checkpoints, jobs, dispatcher, worker, leases
 - [ ] Separate database roles (DATABASE.md §7). Until then everything uses `app`
 - [ ] `POST /tasks`, `GET /tasks/{id}`, `/result`, `/cancel`, login

@@ -1,0 +1,121 @@
+"""Builds everything one task needs and runs it. The CLI uses this; the worker will too."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.core.config import load_yaml
+from app.core.errors import AppError
+from app.llm.cost_tracker import UsageTracker
+from app.llm.fake import FakeLLM
+from app.llm.providers import ClaudeCliClient, LLMClient
+from app.llm.router import ModelRouter
+from app.orchestration.graph import build_graph
+from app.orchestration.nodes import Dependencies
+from app.tools.files import FileReadInput, FileStore, FileWriteInput
+from app.tools.registry import ToolRegistry, ToolSpec
+from app.tools.web_search import SearchInput, make_wikipedia_search, search_fixture
+
+
+@dataclass(frozen=True)
+class TaskRun:
+    task_id: str
+    state: dict[str, Any]
+    usage: UsageTracker
+    registry: ToolRegistry
+    files: FileStore
+
+
+def build_registry(search: Callable[..., dict[str, Any]] | None) -> ToolRegistry:
+    search_tools = [
+        ToolSpec(
+            name="web_search",
+            description="Searches English Wikipedia. Returns article introductions.",
+            input_model=SearchInput,
+            agents=frozenset({"researcher"}),
+            handler=search,
+            rate_limit_per_minute=20,
+            timeout_s=60,  # parallel researchers take turns
+            gives_evidence=True,
+        )
+        for search in [search]
+        if search
+    ]
+    return ToolRegistry(
+        [
+            *search_tools,
+            ToolSpec(
+                name="file_write",
+                description="Saves a new text file for the user.",
+                input_model=FileWriteInput,
+                agents=frozenset({"writer", "coder"}),
+                handler=lambda data, context: context.files.write(data.name, data.content),
+            ),
+            ToolSpec(
+                name="file_read",
+                description="Reads a file made earlier in this task, by its id.",
+                input_model=FileReadInput,
+                agents=frozenset({"researcher", "analyst", "writer", "coder"}),
+                handler=lambda data, context: context.files.read(data.file_id),
+                rate_limit_per_minute=60,
+            ),
+        ]
+    )
+
+
+def make_client(mode: str, policy: dict[str, Any]) -> LLMClient:
+    if mode == "fake":
+        return FakeLLM()
+    if mode == "claude_cli":
+        limits = policy["claude_cli"]
+        client = ClaudeCliClient(limits["max_calls_per_task"], limits["timeout_s"])
+        client.check_login()
+        return client
+    raise AppError("MODE_NOT_AVAILABLE", f"LLM mode '{mode}' is not built yet.")
+
+
+def run_task(
+    request: str,
+    *,
+    mode: str,
+    workspace: Path,
+    emit: Callable[[str], None] = lambda message: None,
+    client: LLMClient | None = None,
+    wikipedia_contact: str = "",
+) -> TaskRun:
+    request = request.strip()
+    if not 1 <= len(request) <= 10_000:
+        raise AppError("BAD_REQUEST", "The request must have 1 to 10,000 characters.")
+    policy = load_yaml("policy.yaml")
+    client = client or make_client(mode, policy)
+    task_id = str(uuid4())
+    usage = UsageTracker()
+    files = FileStore(workspace / task_id)
+    if mode == "fake":
+        search = search_fixture
+    elif wikipedia_contact:
+        search = make_wikipedia_search(wikipedia_contact)
+    else:
+        search = None
+        emit("Note: search is off. Set WIKIPEDIA_CONTACT in .env to turn it on.")
+    registry = build_registry(search)
+    deps = Dependencies(
+        llm=ModelRouter(client, load_yaml("models.yaml")[mode], usage),
+        registry=registry,
+        files=files,
+        policy=policy,
+        emit=emit,
+    )
+    graph = build_graph(deps, InMemorySaver())
+    state = graph.invoke(
+        {"task_id": task_id, "request": request},
+        {
+            "configurable": {"thread_id": task_id},
+            "recursion_limit": policy["graph"]["recursion_limit"],
+        },
+    )
+    return TaskRun(task_id, state, usage, registry, files)

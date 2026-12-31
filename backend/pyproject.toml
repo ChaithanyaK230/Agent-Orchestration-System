@@ -7,6 +7,7 @@ dependencies = [
     # settings and database
     "pydantic-settings>=2.4",
     "pyyaml>=6.0",
+    "jsonschema>=4.23",
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     "psycopg[binary]>=3.2",

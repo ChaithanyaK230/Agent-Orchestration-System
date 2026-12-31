@@ -1,0 +1,17 @@
+# Limits and thresholds. Code enforces these; no prompt can change them.
+plan:
+  max_steps: 10
+  notify_below: 0.70          # Phase 3 turns this into a human review of the plan
+steps:
+  max_attempts: 2
+  max_tool_calls: 4
+  max_parallel: 4
+review:
+  accept_at: 0.75
+  min_dimension: 3
+  max_synthesis_rounds: 2
+graph:
+  recursion_limit: 120
+claude_cli:
+  max_calls_per_task: 25      # protects your subscription allowance
+  timeout_s: 240

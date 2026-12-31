@@ -8,3 +8,6 @@ dist/
 
 # Course material: keep local, do not publish
 docs/*.pdf
+
+# Files written by agents
+/workspace/

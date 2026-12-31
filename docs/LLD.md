@@ -65,7 +65,8 @@ Secrets come from environment variables through `pydantic-settings`. Everything 
 | `DATABASE_URL` | `postgresql+psycopg://app:...@postgres/app` | API, workers, dispatcher, scheduler |
 | `ANALYTICS_DATABASE_URL` | a SELECT-only role on the demo data | Worker (`db_query`) |
 | `REDIS_URL`, `CHROMA_URL`, `SANDBOX_URL` | `redis://redis:6379/0` | Workers |
-| `LLM_MODE` | `fake` or `live` | API, workers |
+| `LLM_MODE` | `fake`, `claude_cli` or `live` | API, workers. `claude_cli` is for the terminal only |
+| `WIKIPEDIA_CONTACT` | your email, website or wiki username | `web_search` with Wikipedia |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SEARCH_API_KEY` | optional when `fake` | API (LLM keys only), workers |
 | `JWT_SECRET` | 32+ random bytes | API |
 | `ALLOW_SELF_APPROVAL` | `true` for a solo demo, otherwise `false` | API |
@@ -73,7 +74,7 @@ Secrets come from environment variables through `pydantic-settings`. Everything 
 ```yaml
 # config/policy.yaml
 plan:        {max_steps: 10, approve_below: 0.70, notify_below: 0.85, max_versions: 3}
-steps:       {max_attempts: 2, max_tool_calls: 8, max_actions: 3, timeout_s: 180, max_parallel: 4}
+steps:       {max_attempts: 2, max_tool_calls: 4, max_actions: 3, timeout_s: 180, max_parallel: 4}
 review:      {accept_at: 0.75, min_dimension: 3, max_synthesis_rounds: 2}
 approval:    {expires_hours: 72}
 jobs:        {lease_s: 90, heartbeat_s: 30, max_attempts: 3, redispatch_after_s: 120}
@@ -82,7 +83,7 @@ graph:       {recursion_limit: 120}
 ```
 
 ```yaml
-# config/models.yaml — change models here, never in code
+# config/models.yaml — target for live mode. The file currently holds the fake and claude_cli choices
 roles:
   supervisor: {primary: anthropic/claude-opus-5-6,   fallback: openai/${OPENAI_MODEL}}
   researcher: {primary: anthropic/claude-sonnet-5-6, fallback: openai/${OPENAI_MODEL}}
@@ -330,6 +331,20 @@ Each call passes through these stages:
 `pricing.yaml` holds dated prices that you copy from each provider's pricing page. An unlisted model gets `cost_usd = NULL` and the UI shows "unknown". For budget purposes, unknown prices use a configured conservative rate.
 
 `FakeLLM` returns scripted responses keyed by `(purpose, step_key, attempt)`. It powers unit tests, CI and the free demo.
+
+### 6.1 `claude_cli` mode *(design addition)*
+
+Runs the installed `claude -p` program with your own Claude login, for learning on your own PC.
+
+- **Terms:** Anthropic supports `claude -p` in scripts, but its docs don't explicitly settle custom apps like this one. Serving other people this way is not allowed, so use `live` with API keys for that.
+- **Tools:** Claude's built-in tools are off (`--tools ""`, `--safe-mode`). An agent replies with JSON, either `use_tool` or `finish`, and our registry decides what runs.
+- **No surprise bills:** `ANTHROPIC_*` settings are removed from the child process, and it refuses to start unless Claude Code is logged in with a subscription.
+- **Allowance:** one call at a time and 25 calls per task. A login or limit error stops the task at once.
+- **Models:** Haiku is not used for specialists. In a small test it used our tools correctly in 1 of 3 tries, because it often attempted built-in calls instead. Sonnet managed 5 of 5.
+
+### 6.2 Current simplifications
+
+Until Phase 3, a step that fails twice stops the task, and a final answer rejected twice is shown with a "not approved" label. Sensitive tools are refused. `recall`, `collect` and the gate nodes join the graph when memory and approvals are built.
 
 ## 7. Tools
 
