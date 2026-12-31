@@ -1,0 +1,759 @@
+openapi: 3.1.0
+info:
+  title: Agent Orchestration System API
+  version: 1.0.0
+  description: Rules, examples and error behaviour are explained in API.md.
+servers:
+  - url: http://localhost:8000/api/v1
+security:
+  - bearerAuth: []
+tags:
+  - {name: auth}
+  - {name: tasks}
+  - {name: approvals}
+  - {name: memories}
+  - {name: traces}
+  - {name: analytics}
+
+paths:
+  /auth/token:
+    post:
+      tags: [auth]
+      operationId: createToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, format: password}
+      responses:
+        '200':
+          description: Short-lived access token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in]
+                properties:
+                  access_token: {type: string}
+                  token_type: {type: string, const: bearer}
+                  expires_in: {type: integer}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '401': {$ref: '#/components/responses/Error'}
+
+  /tasks:
+    post:
+      tags: [tasks]
+      operationId: createTask
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTask'}
+      responses:
+        '202':
+          description: Task and start job committed
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskAccepted'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      parameters:
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/TaskStatus'}}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: The caller's tasks, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/TaskSummary'}}
+                  next_cursor: {type: [string, 'null']}
+        '401': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    get:
+      tags: [tasks]
+      operationId: getTask
+      responses:
+        '200':
+          description: Status, plan, steps, usage and pending approval
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskDetail'}
+        '404': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/result:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    get:
+      tags: [tasks]
+      operationId: getTaskResult
+      responses:
+        '200':
+          description: Released deliverable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskResult'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/cancel:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    post:
+      tags: [tasks]
+      operationId: cancelTask
+      responses:
+        '200':
+          description: Cancelled. Repeating the call returns the same result
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskAccepted'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/events:
+    parameters:
+      - {$ref: '#/components/parameters/TaskId'}
+      - {name: Last-Event-ID, in: header, schema: {type: integer}}
+    get:
+      tags: [tasks]
+      operationId: streamTaskEvents
+      responses:
+        '200':
+          description: Server-sent events. The SSE id is the per-task sequence number
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '404': {$ref: '#/components/responses/Error'}
+  /artifacts/{artifact_id}:
+    parameters: [{$ref: '#/components/parameters/ArtifactId'}]
+    get:
+      tags: [tasks]
+      operationId: downloadArtifact
+      responses:
+        '200':
+          description: File body, always sent as an attachment
+          content:
+            application/octet-stream: {}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /approvals:
+    get:
+      tags: [approvals]
+      operationId: listApprovals
+      parameters:
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ApprovalStatus'}}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Review queue, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ApprovalSummary'}}
+                  next_cursor: {type: [string, 'null']}
+        '403': {$ref: '#/components/responses/Error'}
+  /approvals/{approval_id}:
+    parameters: [{$ref: '#/components/parameters/ApprovalId'}]
+    get:
+      tags: [approvals]
+      operationId: getApproval
+      responses:
+        '200':
+          description: Everything needed to decide
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApprovalDetail'}
+        '404': {$ref: '#/components/responses/Error'}
+  /approvals/{approval_id}/decision:
+    parameters:
+      - {$ref: '#/components/parameters/ApprovalId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [approvals]
+      operationId: decideApproval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Decision'}
+      responses:
+        '202':
+          description: Decision and resume job committed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [approval_id, status, task_id]
+                properties:
+                  approval_id: {type: string, format: uuid}
+                  status: {$ref: '#/components/schemas/ApprovalStatus'}
+                  task_id: {type: string, format: uuid}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /approvals/{approval_id}/messages:
+    parameters: [{$ref: '#/components/parameters/ApprovalId'}]
+    get:
+      tags: [approvals]
+      operationId: listApprovalMessages
+      responses:
+        '200':
+          description: Clarification chat, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ChatMessage'}}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [approvals]
+      operationId: askApprovalQuestion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [content]
+              properties:
+                content: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200':
+          description: The agent's answer. Asking never changes the proposal
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatMessage'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /notifications:
+    get:
+      tags: [approvals]
+      operationId: listNotifications
+      parameters:
+        - {name: unread, in: query, schema: {type: boolean}}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Notify-level escalations and waiting reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Notification'}}
+  /notifications/{notification_id}/read:
+    parameters:
+      - {name: notification_id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [approvals]
+      operationId: markNotificationRead
+      responses:
+        '204': {description: Marked as read}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /memories:
+    get:
+      tags: [memories]
+      operationId: listMemories
+      parameters:
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/MemoryKind'}}
+        - {name: q, in: query, description: Semantic search text, schema: {type: string, maxLength: 500}}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: What the system remembers about the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Memory'}}
+                  next_cursor: {type: [string, 'null']}
+    delete:
+      tags: [memories]
+      operationId: deleteAllMemories
+      parameters:
+        - {name: confirm, in: query, required: true, schema: {type: boolean, const: true}}
+      responses:
+        '200':
+          description: All of the caller's memories were deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: {type: integer}
+        '422': {$ref: '#/components/responses/Error'}
+  /memories/{memory_id}:
+    parameters:
+      - {name: memory_id, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      tags: [memories]
+      operationId: deleteMemory
+      responses:
+        '204': {description: Deleted}
+        '404': {$ref: '#/components/responses/Error'}
+
+  /tasks/{task_id}/traces:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    get:
+      tags: [traces]
+      operationId: getTrace
+      responses:
+        '200':
+          description: Flat span list. The client builds the tree from parent_span_id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trace_id, spans]
+                properties:
+                  trace_id: {type: string}
+                  spans: {type: array, items: {$ref: '#/components/schemas/Span'}}
+        '404': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/traces/{span_id}:
+    parameters:
+      - {$ref: '#/components/parameters/TaskId'}
+      - {name: span_id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{16}$'}}
+    get:
+      tags: [traces]
+      operationId: getSpan
+      responses:
+        '200':
+          description: One span with its redacted prompt and response or tool input and output
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SpanDetail'}
+        '404': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/replay-points:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    get:
+      tags: [traces]
+      operationId: listReplayPoints
+      responses:
+        '200':
+          description: Checkpoints a replay may start from
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ReplayPoint'}}
+        '404': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/replays:
+    parameters:
+      - {$ref: '#/components/parameters/TaskId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [traces]
+      operationId: createReplay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateReplay'}
+      responses:
+        '202':
+          description: A new task was created. The original is not changed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskAccepted'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /tasks/{task_id}/comparison:
+    parameters: [{$ref: '#/components/parameters/TaskId'}]
+    get:
+      tags: [traces]
+      operationId: compareReplay
+      description: task_id must be a replay. It is compared with its original.
+      responses:
+        '200':
+          description: Side-by-side differences
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Comparison'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+
+  /analytics:
+    get:
+      tags: [analytics]
+      operationId: getAnalytics
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Own tasks for users, all tasks for admins. Replays are excluded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Analytics'}
+        '422': {$ref: '#/components/responses/Error'}
+  /tools:
+    get:
+      tags: [analytics]
+      operationId: listTools
+      responses:
+        '200':
+          description: Registered tools and who may use them
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Tool'}}
+
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    TaskId: {name: task_id, in: path, required: true, schema: {type: string, format: uuid}}
+    ApprovalId: {name: approval_id, in: path, required: true, schema: {type: string, format: uuid}}
+    ArtifactId: {name: artifact_id, in: path, required: true, schema: {type: string, format: uuid}}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    Cursor: {name: cursor, in: query, schema: {type: string}}
+  responses:
+    Error:
+      description: Problem details
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        code: {type: string, description: Stable machine-readable code. See API.md}
+        detail: {type: string}
+        request_id: {type: string}
+        errors: {type: array, items: {type: object}}
+    Role: {type: string, enum: [user, reviewer, admin]}
+    TaskStatus: {type: string, enum: [QUEUED, RUNNING, WAITING_FOR_APPROVAL, COMPLETED, FAILED, CANCELLED]}
+    StepStatus: {type: string, enum: [PENDING, RUNNING, AWAITING_ACTION, IN_REVIEW, NEEDS_HUMAN, ACCEPTED, FAILED, CANCELLED]}
+    AgentName: {type: string, enum: [researcher, analyst, writer, coder]}
+    ReviewMode: {type: string, enum: [none, plan, final, all]}
+    ApprovalStatus: {type: string, enum: [pending, approved, modified, rejected, taken_over, expired, cancelled]}
+    ApprovalLevel: {type: string, enum: [approve_action, approve_plan, take_over]}
+    ApprovalSubject: {type: string, enum: [plan, action, step, deliverable, budget]}
+    Trigger: {type: string, enum: [low_plan_confidence, repeated_failure, sensitive_action, low_quality, user_requested, budget_exceeded]}
+    MemoryKind: {type: string, enum: [episode, approach, preference, fact, summary]}
+    User:
+      type: object
+      required: [id, email, role]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string}
+        role: {$ref: '#/components/schemas/Role'}
+    CreateTask:
+      type: object
+      additionalProperties: false
+      required: [request]
+      properties:
+        request: {type: string, minLength: 1, maxLength: 10000}
+        review_mode: {$ref: '#/components/schemas/ReviewMode', default: none}
+        budget_usd: {type: number, exclusiveMinimum: 0, maximum: 20, default: 1.0}
+    TaskAccepted:
+      type: object
+      required: [id, status, version]
+      properties:
+        id: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/TaskStatus'}
+        version: {type: integer}
+    TaskSummary:
+      type: object
+      required: [id, request, status, cost_usd, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        request: {type: string}
+        task_type: {type: string}
+        status: {$ref: '#/components/schemas/TaskStatus'}
+        cost_usd: {type: number}
+        replay_of_task_id: {type: [string, 'null'], format: uuid}
+        created_at: {type: string, format: date-time}
+        finished_at: {type: [string, 'null'], format: date-time}
+    TaskDetail:
+      allOf:
+        - {$ref: '#/components/schemas/TaskSummary'}
+        - type: object
+          required: [version, review_mode, plan, usage, pending_approval_id]
+          properties:
+            version: {type: integer}
+            review_mode: {$ref: '#/components/schemas/ReviewMode'}
+            plan:
+              oneOf:
+                - {type: 'null'}
+                - {$ref: '#/components/schemas/Plan'}
+            usage: {$ref: '#/components/schemas/Usage'}
+            pending_approval_id: {type: [string, 'null'], format: uuid}
+            error:
+              oneOf:
+                - {type: 'null'}
+                - type: object
+                  required: [code, message]
+                  properties:
+                    code: {type: string}
+                    message: {type: string}
+    Plan:
+      type: object
+      required: [version, author, confidence, steps]
+      properties:
+        version: {type: integer}
+        author: {type: string, enum: [supervisor, human]}
+        confidence: {type: [number, 'null']}
+        steps: {type: array, items: {$ref: '#/components/schemas/Step'}}
+    Step:
+      type: object
+      required: [step_key, description, agent, depends_on, complexity, status, attempts]
+      properties:
+        step_key: {type: string}
+        description: {type: string}
+        agent: {$ref: '#/components/schemas/AgentName'}
+        depends_on: {type: array, items: {type: string}}
+        required_inputs: {type: array, items: {type: string}}
+        expected_output: {type: object}
+        complexity: {type: string, enum: [low, medium, high]}
+        status: {$ref: '#/components/schemas/StepStatus'}
+        attempts: {type: integer}
+        quality_score: {type: [number, 'null']}
+        accepted_output: {type: [object, 'null']}
+    Usage:
+      type: object
+      required: [total_tokens, tool_calls, cost_usd, wall_clock_ms, human_wait_ms, by_agent_model]
+      properties:
+        total_tokens: {type: integer}
+        tool_calls: {type: integer}
+        cost_usd: {type: number}
+        has_unpriced_calls: {type: boolean}
+        wall_clock_ms: {type: integer}
+        human_wait_ms: {type: integer}
+        by_agent_model:
+          type: array
+          items:
+            type: object
+            properties:
+              agent: {type: string}
+              model: {type: string}
+              tokens: {type: integer}
+              cost_usd: {type: [number, 'null']}
+    TaskResult:
+      type: object
+      required: [task_id, content, sources, artifacts]
+      properties:
+        task_id: {type: string, format: uuid}
+        content: {type: string, description: Markdown. Treat as untrusted}
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              title: {type: string}
+              url: {type: string}
+              retrieved_at: {type: string, format: date-time}
+        artifacts:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+              media_type: {type: string}
+              size_bytes: {type: integer}
+    ApprovalSummary:
+      type: object
+      required: [id, task_id, level, trigger, subject, status, version, created_at, expires_at]
+      properties:
+        id: {type: string, format: uuid}
+        task_id: {type: string, format: uuid}
+        level: {$ref: '#/components/schemas/ApprovalLevel'}
+        trigger: {$ref: '#/components/schemas/Trigger'}
+        subject: {$ref: '#/components/schemas/ApprovalSubject'}
+        status: {$ref: '#/components/schemas/ApprovalStatus'}
+        version: {type: integer}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+    ApprovalDetail:
+      allOf:
+        - {$ref: '#/components/schemas/ApprovalSummary'}
+        - type: object
+          required: [proposal, reasoning, context, allowed_actions]
+          properties:
+            proposal: {type: object}
+            reasoning: {type: string}
+            context:
+              type: object
+              properties:
+                request: {type: string}
+                plan: {$ref: '#/components/schemas/Plan'}
+                current_step_key: {type: [string, 'null']}
+                memories: {type: array, items: {$ref: '#/components/schemas/Memory'}}
+                similar_decisions: {type: array, items: {type: object}}
+            allowed_actions:
+              type: array
+              items: {type: string, enum: [approve, modify, reject, take_over]}
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version]
+      properties:
+        action: {type: string, enum: [approve, modify, reject, take_over]}
+        expected_version: {type: integer, minimum: 1}
+        replacement: {type: object, description: Required for modify and take_over. Shape depends on subject}
+        comment: {type: string, maxLength: 2000, description: Required for reject}
+      allOf:
+        - if: {properties: {action: {enum: [modify, take_over]}}}
+          then: {required: [replacement]}
+        - if: {properties: {action: {const: reject}}}
+          then: {required: [comment]}
+    ChatMessage:
+      type: object
+      required: [id, sender, content, created_at]
+      properties:
+        id: {type: integer}
+        sender: {type: string, enum: [human, agent]}
+        content: {type: string}
+        created_at: {type: string, format: date-time}
+    Notification:
+      type: object
+      required: [id, task_id, message, created_at]
+      properties:
+        id: {type: integer}
+        task_id: {type: string, format: uuid}
+        approval_id: {type: [string, 'null'], format: uuid}
+        message: {type: string}
+        read_at: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+    Memory:
+      type: object
+      required: [id, kind, content, importance, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/MemoryKind'}
+        outcome: {type: [string, 'null'], enum: [worked, failed, null]}
+        content: {type: string}
+        importance: {type: number}
+        access_count: {type: integer}
+        source_task_id: {type: [string, 'null'], format: uuid}
+        expires_at: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+    Span:
+      type: object
+      required: [span_id, parent_span_id, name, kind, status, started_at, ended_at]
+      properties:
+        span_id: {type: string}
+        parent_span_id: {type: [string, 'null']}
+        name: {type: string}
+        kind: {type: string, enum: [task, segment, node, agent, llm, tool, memory, review, human]}
+        status: {type: string, enum: [success, warning, failure, escalated]}
+        summary: {type: [string, 'null']}
+        agent: {type: [string, 'null']}
+        cost_usd: {type: [number, 'null']}
+        checkpoint_id: {type: [string, 'null']}
+        started_at: {type: string, format: date-time}
+        ended_at: {type: string, format: date-time}
+    SpanDetail:
+      allOf:
+        - {$ref: '#/components/schemas/Span'}
+        - type: object
+          properties:
+            attributes: {type: object}
+            llm_call: {type: [object, 'null']}
+            tool_call: {type: [object, 'null']}
+    ReplayPoint:
+      type: object
+      required: [checkpoint_id, before, editable]
+      properties:
+        checkpoint_id: {type: string}
+        before: {type: string, enum: [plan, dispatch, review, synthesize]}
+        label: {type: string}
+        editable: {type: array, items: {type: string}, description: Fields that overrides may change here}
+    CreateReplay:
+      type: object
+      additionalProperties: false
+      required: [checkpoint_id, mode]
+      properties:
+        checkpoint_id: {type: string}
+        mode: {type: string, enum: [recorded, live]}
+        overrides: {type: object, default: {}}
+    Comparison:
+      type: object
+      required: [original_task_id, replay_task_id, first_divergence, steps, totals]
+      properties:
+        original_task_id: {type: string, format: uuid}
+        replay_task_id: {type: string, format: uuid}
+        first_divergence: {type: [string, 'null']}
+        steps:
+          type: array
+          items:
+            type: object
+            required: [step_key, change]
+            properties:
+              step_key: {type: string}
+              change: {type: string, enum: [same, changed, added, removed]}
+              original: {type: [object, 'null']}
+              replay: {type: [object, 'null']}
+        totals: {type: object}
+    Analytics:
+      type: object
+      required: [cost_by_task_type, cost_by_agent, tool_usage, escalation_trend]
+      properties:
+        cost_by_task_type: {type: array, items: {type: object}}
+        cost_by_agent: {type: array, items: {type: object}}
+        tool_usage: {type: array, items: {type: object}}
+        escalation_trend: {type: array, items: {type: object}}
+    Tool:
+      type: object
+      required: [name, description, agents, sensitivity]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        agents: {type: array, items: {$ref: '#/components/schemas/AgentName'}}
+        sensitivity: {type: string, enum: [safe, sensitive]}
+        rate_limit_per_minute: {type: integer}
+        enabled: {type: boolean}
