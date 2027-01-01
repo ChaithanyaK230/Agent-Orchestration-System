@@ -1,6 +1,7 @@
 """Scripted answers: free, instant and identical every time. Used by tests and the demo."""
 
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -89,12 +90,14 @@ def _default_answer(request: LLMRequest) -> dict[str, Any]:
 
 
 class FakeLLM:
-    def __init__(self, script: dict[Key, Answer] | None = None):
+    def __init__(self, script: dict[Key, Answer] | None = None, delay_s: float = 0):
+        self._delay_s = delay_s
         self._script = demo_script() if script is None else script
         self.requests: list[LLMRequest] = []
 
     def complete(self, request: LLMRequest, model: str) -> RawResponse:
         self.requests.append(request)
+        time.sleep(self._delay_s)
         key = (request.purpose, request.step_key, request.attempt, request.turn)
         answer = self._script.get(key, _default_answer)
         if isinstance(answer, Exception):

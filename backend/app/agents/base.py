@@ -162,6 +162,7 @@ def run_specialist(
                     attempt=attempt,
                     turn=turn,
                     complexity=step.complexity,
+                    agent=step.agent,
                 ),
                 AgentTurn,
             )

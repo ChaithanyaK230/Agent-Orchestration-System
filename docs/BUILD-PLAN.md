@@ -30,7 +30,7 @@ cp .env.example .env              # then set POSTGRES_PASSWORD
 docker compose up -d --wait
 cd backend
 uv sync
-uv run alembic upgrade head
+uv run python -m app.database.setup
 uv run pytest
 ```
 
@@ -53,13 +53,30 @@ uv run python -m app.cli "your request" --mode claude_cli   # real, uses your Cl
 
 **1B: background service**
 
-- [ ] `db_query`, `http_request`, and `code_exec` with the sandbox
-- [ ] API-key providers (`live` mode), fallback, budget, `llm_calls` and `tool_calls` records
-- [ ] PostgreSQL checkpoints, jobs, dispatcher, worker, leases
-- [ ] Separate database roles (DATABASE.md §7). Until then everything uses `app`
-- [ ] `POST /tasks`, `GET /tasks/{id}`, `/result`, `/cancel`, login
+- [x] PostgreSQL checkpoints, jobs, dispatcher, worker, leases
+- [x] `llm_calls` and `tool_calls` records
+- [x] Login, `POST /tasks`, `GET /tasks`, `GET /tasks/{id}`, `/result`, `/cancel`, file download
 
-**Done when:** a task with two parallel steps and one dependent step completes through the API, and killing the worker halfway doesn't lose it.
+**Done when:** a task with two parallel steps and one dependent step completes through the API, and killing the worker halfway doesn't lose it. *(Tested in `tests/integration/test_worker_process.py`.)*
+
+```bash
+cd backend
+uv run python -m app.database.setup                 # create or update the tables
+uv run python -m app.create_user you@example.com    # your login, once
+
+# three terminals, all inside backend/
+uv run python -m app.main                                   # API: http://127.0.0.1:8000/docs
+uv run python -m app.workers.dispatcher                     # hands out jobs
+uv run python -m celery -A app.workers.celery_app worker    # runs the agents
+```
+
+`LLM_MODE` in `.env` chooses `fake` or `claude_cli`. Restart the worker after changing it.
+
+**1C: more tools and API keys**
+
+- [ ] `db_query`, `http_request`, and `code_exec` with the sandbox
+- [ ] API-key providers (`live` mode), fallback, budget
+- [ ] Separate database roles (DATABASE.md §7). Until then everything uses `app`
 
 ### Phase 2: Memory (Day 4–7)
 
@@ -75,6 +92,7 @@ uv run python -m app.cli "your request" --mode claude_cli   # real, uses your Cl
 - [ ] Escalation rules and the three gate nodes
 - [ ] Approval service, decision API, resume job, expiry
 - [ ] Sensitive action path with `send_email` to the local mail catcher
+- [ ] Live updates: `task_events` and `/tasks/{id}/events`
 - [ ] Task page, review queue, decision page with four buttons, chat, notifications
 
 **Done when:** all six triggers fire in tests, and clicking Approve twice sends one email.

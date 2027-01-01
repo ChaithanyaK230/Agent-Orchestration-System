@@ -24,6 +24,12 @@ jobs:
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U app -d app"
           --health-interval 2s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     env:
       DATABASE_URL: postgresql+psycopg://app:ci@127.0.0.1:5433/app
     steps:

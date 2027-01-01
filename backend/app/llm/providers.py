@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -28,6 +27,7 @@ class LLMRequest:
     attempt: int = 1
     turn: int = 0
     complexity: str = "medium"
+    agent: str = ""  # which specialist, for the records
 
 
 @dataclass(frozen=True)
@@ -78,11 +78,17 @@ class ClaudeCliClient:
     tool registry decides what actually happens. The login token is never read here.
     """
 
-    def __init__(self, max_calls: int, timeout_s: float, command: list[str] | None = None):
+    def __init__(
+        self,
+        max_calls: int,
+        timeout_s: float,
+        command: list[str] | None = None,
+        calls_used: int = 0,  # by earlier runs of the same task, before a restart
+    ):
         self._command = command or find_claude()
         self._max_calls = max_calls
         self._timeout_s = timeout_s
-        self._calls = 0
+        self._calls = calls_used
         self._fatal: LLMFatalError | None = None
         self._lock = threading.Lock()  # one call at a time
 
@@ -197,9 +203,3 @@ class ClaudeCliClient:
             + usage.get("cache_read_input_tokens", 0),
             output_tokens=usage.get("output_tokens", 0),
         )
-
-
-def timed(client: LLMClient, request: LLMRequest, model: str) -> tuple[RawResponse, int]:
-    start = time.perf_counter()
-    response = client.complete(request, model)
-    return response, round((time.perf_counter() - start) * 1000)

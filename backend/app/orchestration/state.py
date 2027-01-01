@@ -10,6 +10,7 @@ class StepState(TypedDict, total=False):
     output: dict[str, Any] | None
     score: float | None
     feedback: str | None
+    runs: dict[str, dict[str, Any]]  # every attempt by number, so a retry hides nothing
 
 
 def merge_steps(old: dict[str, StepState] | None, new: dict[str, Any]) -> dict[str, StepState]:

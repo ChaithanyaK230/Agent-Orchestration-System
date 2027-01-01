@@ -30,10 +30,11 @@ backend/
 ├── Dockerfile
 ├── pyproject.toml
 ├── config/                      models.yaml, pricing.yaml, policy.yaml, prompts/*.md
-├── migrations/                  Alembic; first revision = docs/schema.sql
+├── migrations/                  Alembic; all revisions together = docs/schema.sql
 ├── app/
 │   ├── main.py                  FastAPI app, routers, error handlers
 │   ├── cli.py                   run one task from the terminal
+│   ├── create_user.py           create your login
 │   ├── api/                     tasks, approvals, memories, traces, analytics, auth, deps
 │   ├── core/                    config, security, errors, redaction
 │   ├── agents/                  base, supervisor, researcher, analyst, writer, coder, reviewer
@@ -41,11 +42,12 @@ backend/
 │   │                            checkpoints, nodes, escalation, replay
 │   ├── llm/                     providers, router, cost_tracker, fake
 │   ├── tools/                   registry, web_search, database, sandbox, report_generator,
-│   │                            mcp_client, files, http, email
+│   │                            mcp_client, files, http, email, rate_limit
 │   ├── memory/                  working_memory, semantic_memory, embeddings, retrieval,
 │   │                            extraction, maintenance
-│   ├── services/                task_service, approval_service, policy_service, replay_service
-│   ├── database/                session, models, repositories
+│   ├── services/                task_service, submission_service, job_service, progress_service,
+│   │                            user_service, approval_service, policy_service, replay_service
+│   ├── database/                session, repositories (plain SQL, so models.py stays empty), setup
 │   ├── observability/           tracing, metrics
 │   └── workers/                 celery_app, tasks, dispatcher, beat
 └── tests/                       unit, integration, e2e, evals
@@ -65,7 +67,7 @@ Secrets come from environment variables through `pydantic-settings`. Everything 
 | `DATABASE_URL` | `postgresql+psycopg://app:...@postgres/app` | API, workers, dispatcher, scheduler |
 | `ANALYTICS_DATABASE_URL` | a SELECT-only role on the demo data | Worker (`db_query`) |
 | `REDIS_URL`, `CHROMA_URL`, `SANDBOX_URL` | `redis://redis:6379/0` | Workers |
-| `LLM_MODE` | `fake`, `claude_cli` or `live` | API, workers. `claude_cli` is for the terminal only |
+| `LLM_MODE` | `fake`, `claude_cli` or `live` | Workers and the terminal |
 | `WIKIPEDIA_CONTACT` | your email, website or wiki username | `web_search` with Wikipedia |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SEARCH_API_KEY` | optional when `fake` | API (LLM keys only), workers |
 | `JWT_SECRET` | 32+ random bytes | API |
@@ -231,9 +233,9 @@ def await_human(state):                    # the whole node
 - Nodes may run again after a crash, so database writes are upserts on natural keys such as `(step_id, attempt)`.
 - Never wrap `interrupt()` in a broad `try/except`: it works by raising.
 
-**Checkpointer:** `PostgresSaver` with `thread_id = str(task_id)`. Its connection needs `autocommit=True` and `row_factory=dict_row`, plus `options=-c search_path=langgraph` to keep its tables separate. Run `.setup()` once in the migration step. Set `LANGGRAPH_STRICT_MSGPACK=true`.
+**Checkpointer:** `PostgresSaver` with `thread_id = str(task_id)`. Its connection needs `autocommit=True` and `row_factory=dict_row`, plus `options=-c search_path=langgraph` to keep its tables separate. `python -m app.database.setup` runs the migrations and then `.setup()`. A small subclass checks the job's lease before every write. Set `LANGGRAPH_STRICT_MSGPACK=true`.
 
-> **Checked:** a small prototype of this topology ran on LangGraph 1.3.6 with an in-memory checkpointer. After a crash in `review`, finished specialists did not run again. Resuming after approval executed the action once. Replaying into a new thread left the original unchanged. PostgreSQL checkpointing still needs the integration tests in the build plan.
+> **Checked:** a small prototype of this topology ran on LangGraph 1.3.6 with an in-memory checkpointer. After a crash in `review`, finished specialists did not run again. Resuming after approval executed the action once. Replaying into a new thread left the original unchanged. PostgreSQL checkpointing is covered by `tests/integration`, including a test that kills a real worker process.
 
 ### 4.4 Step lifecycle
 
@@ -340,11 +342,14 @@ Runs the installed `claude -p` program with your own Claude login, for learning 
 - **Tools:** Claude's built-in tools are off (`--tools ""`, `--safe-mode`). An agent replies with JSON, either `use_tool` or `finish`, and our registry decides what runs.
 - **No surprise bills:** `ANTHROPIC_*` settings are removed from the child process, and it refuses to start unless Claude Code is logged in with a subscription.
 - **Allowance:** one call at a time and 25 calls per task. A login or limit error stops the task at once.
+- **One user only:** the worker refuses this mode if the database has more than one active user, and the API listens on 127.0.0.1 only.
 - **Models:** Haiku is not used for specialists. In a small test it used our tools correctly in 1 of 3 tries, because it often attempted built-in calls instead. Sonnet managed 5 of 5.
 
 ### 6.2 Current simplifications
 
 Until Phase 3, a step that fails twice stops the task, and a final answer rejected twice is shown with a "not approved" label. Sensitive tools are refused. `recall`, `collect` and the gate nodes join the graph when memory and approvals are built.
+
+The worker copies the graph state into `plans`, `steps` and `step_runs` after every stage (`progress_service`), so nodes never touch the database. `review_mode` accepts only `none`, `budget_usd` is saved but not enforced, `/tasks/{id}/events` is not built, and login attempts are counted inside the API process.
 
 ## 7. Tools
 
@@ -545,7 +550,7 @@ stateDiagram-v2
 
 ### 10.2 Dispatcher
 
-Every second it selects up to 50 due `pending` jobs using `FOR UPDATE SKIP LOCKED`, marks them `dispatched`, commits, and publishes each ID to Celery. If publishing fails, the scheduler returns jobs stuck in `dispatched` for 120 s to `pending`. Duplicate delivery is harmless because of the claim step below.
+Every second it selects up to 50 due `pending` jobs using `FOR UPDATE SKIP LOCKED`, marks them `dispatched`, commits, and publishes each ID to Celery. If publishing fails they go straight back to `pending`. Jobs stuck in `dispatched` for 120 s also return to `pending`. Duplicate delivery is harmless because of the claim step below.
 
 ### 10.3 Worker (`workers/tasks.py`)
 
@@ -570,7 +575,9 @@ def run_job(job_id):
 
 Celery settings: `task_acks_late=True`, `worker_prefetch_multiplier=1`, `task_ignore_result=True`. Celery's own retries stay off, since the `jobs` table controls retries.
 
-### 10.4 Recovery (scheduler)
+### 10.4 Recovery
+
+The dispatcher does the two 30-second checks itself, so recovery does not depend on Redis. Celery's scheduler (`beat`) is only needed for the later ones.
 
 | Every | Action |
 |---|---|

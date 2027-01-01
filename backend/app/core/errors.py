@@ -29,3 +29,10 @@ class StepError(AppError):
 
 class ToolError(AppError):
     """A tool call was refused or failed."""
+
+
+class LeaseLost(Exception):
+    """This worker no longer owns the job, so it must stop and change nothing.
+
+    Not an AppError on purpose: the graph records those as task failures.
+    """

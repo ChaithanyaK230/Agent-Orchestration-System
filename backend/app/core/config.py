@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     llm_mode: Literal["fake", "claude_cli", "live"] = "fake"
     wikipedia_contact: str = ""  # sent to Wikipedia; search stays off while empty
     workspace_dir: Path = REPO_ROOT / "workspace"
+    jwt_secret: str = ""  # signs login tokens; the API refuses to start without it
+    fake_delay_s: float = 0  # slows fake answers down, to watch progress or kill a worker
 
 
 @lru_cache

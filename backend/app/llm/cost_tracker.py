@@ -1,4 +1,4 @@
-"""Records every successful model call. Phase 1B also stores these in the llm_calls table."""
+"""Counts successful model calls for one run. The worker also saves every call to PostgreSQL."""
 
 import threading
 from collections import defaultdict

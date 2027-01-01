@@ -6,8 +6,8 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
 
@@ -20,6 +20,7 @@ class ToolContext:
     agent: str
     step_key: str
     files: FileStore
+    attempt: int = 1
 
 
 @dataclass(frozen=True)
@@ -42,10 +43,18 @@ class ToolRecord:
     step_key: str
     status: str  # succeeded, or the error code
     latency_ms: int
+    attempt: int = 1
+    arguments: dict[str, Any] = field(default_factory=dict)
+    output: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class Limiter(Protocol):
+    def allow(self) -> bool: ...
 
 
 class RateLimiter:
-    """Allows `limit` calls in any 60 seconds. Phase 1B moves this to Redis."""
+    """Allows `limit` calls in any 60 seconds. The worker uses Redis instead."""
 
     def __init__(self, limit: int, clock: Callable[[], float] = time.monotonic):
         self._limit = limit
@@ -65,9 +74,18 @@ class RateLimiter:
 
 
 class ToolRegistry:
-    def __init__(self, specs: list[ToolSpec]):
+    def __init__(
+        self,
+        specs: list[ToolSpec],
+        *,
+        make_limiter: Callable[[str, int], Limiter] = lambda name, limit: RateLimiter(limit),
+        on_record: Callable[[ToolRecord], None] = lambda record: None,
+        guard: Callable[[], None] = lambda: None,
+    ):
         self._specs = {spec.name: spec for spec in specs}
-        self._limiters = {s.name: RateLimiter(s.rate_limit_per_minute) for s in specs}
+        self._limiters = {s.name: make_limiter(s.name, s.rate_limit_per_minute) for s in specs}
+        self._on_record = on_record
+        self._guard = guard  # raises if this worker must stop
         self._records: list[ToolRecord] = []
         self._lock = threading.Lock()
 
@@ -82,19 +100,33 @@ class ToolRegistry:
     def invoke(
         self, name: str, arguments: dict[str, Any], context: ToolContext
     ) -> tuple[ToolSpec, dict[str, Any]]:
+        self._guard()
         start = time.perf_counter()
-        status = "succeeded"
+
+        def record(status: str, **details: Any) -> None:
+            elapsed = round((time.perf_counter() - start) * 1000)
+            entry = ToolRecord(
+                name,
+                context.agent,
+                context.step_key,
+                status,
+                elapsed,
+                context.attempt,
+                arguments,
+                **details,
+            )
+            with self._lock:
+                self._records.append(entry)
+            self._on_record(entry)
+
         try:
             spec, parsed = self._check(name, arguments, context)
-            return spec, self._run(spec, parsed, context)
+            output = self._run(spec, parsed, context)
         except ToolError as error:
-            status = error.code
+            record(error.code, error=error.message)
             raise
-        finally:
-            elapsed = round((time.perf_counter() - start) * 1000)
-            record = ToolRecord(name, context.agent, context.step_key, status, elapsed)
-            with self._lock:
-                self._records.append(record)
+        record("succeeded", output=output)
+        return spec, output
 
     def _check(
         self, name: str, arguments: dict[str, Any], context: ToolContext

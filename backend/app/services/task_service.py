@@ -1,4 +1,4 @@
-"""Builds everything one task needs and runs it. The CLI uses this; the worker will too."""
+"""Builds everything one task needs and runs it. Used by the terminal and the worker."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from app.core.errors import AppError
 from app.llm.cost_tracker import UsageTracker
 from app.llm.fake import FakeLLM
 from app.llm.providers import ClaudeCliClient, LLMClient
-from app.llm.router import ModelRouter
+from app.llm.router import LLMCall, ModelRouter
 from app.orchestration.graph import build_graph
 from app.orchestration.nodes import Dependencies
 from app.tools.files import FileReadInput, FileStore, FileWriteInput
@@ -30,7 +30,7 @@ class TaskRun:
     files: FileStore
 
 
-def build_registry(search: Callable[..., dict[str, Any]] | None) -> ToolRegistry:
+def build_registry(search: Callable[..., dict[str, Any]] | None, **hooks: Any) -> ToolRegistry:
     search_tools = [
         ToolSpec(
             name="web_search",
@@ -63,19 +63,54 @@ def build_registry(search: Callable[..., dict[str, Any]] | None) -> ToolRegistry
                 handler=lambda data, context: context.files.read(data.file_id),
                 rate_limit_per_minute=60,
             ),
-        ]
+        ],
+        **hooks,
     )
 
 
-def make_client(mode: str, policy: dict[str, Any]) -> LLMClient:
+def make_client(
+    mode: str, policy: dict[str, Any], *, calls_used: int = 0, fake_delay_s: float = 0
+) -> LLMClient:
     if mode == "fake":
-        return FakeLLM()
+        return FakeLLM(delay_s=fake_delay_s)
     if mode == "claude_cli":
         limits = policy["claude_cli"]
-        client = ClaudeCliClient(limits["max_calls_per_task"], limits["timeout_s"])
+        client = ClaudeCliClient(
+            limits["max_calls_per_task"], limits["timeout_s"], calls_used=calls_used
+        )
         client.check_login()
         return client
     raise AppError("MODE_NOT_AVAILABLE", f"LLM mode '{mode}' is not built yet.")
+
+
+def build_dependencies(
+    *,
+    mode: str,
+    policy: dict[str, Any],
+    client: LLMClient,
+    folder: Path,
+    wikipedia_contact: str,
+    emit: Callable[[str], None],
+    guard: Callable[[], None] = lambda: None,
+    on_llm_call: Callable[[LLMCall], None] = lambda call: None,
+    **registry_hooks: Any,
+) -> Dependencies:
+    """The same agent team for the terminal and the worker."""
+    if mode == "fake":
+        search = search_fixture
+    elif wikipedia_contact:
+        search = make_wikipedia_search(wikipedia_contact)
+    else:
+        search = None
+        emit("Note: search is off. Set WIKIPEDIA_CONTACT in .env to turn it on.")
+    models = load_yaml("models.yaml")[mode]
+    return Dependencies(
+        llm=ModelRouter(client, models, UsageTracker(), on_llm_call, guard),
+        registry=build_registry(search, guard=guard, **registry_hooks),
+        files=FileStore(folder),
+        policy=policy,
+        emit=emit,
+    )
 
 
 def run_task(
@@ -87,27 +122,18 @@ def run_task(
     client: LLMClient | None = None,
     wikipedia_contact: str = "",
 ) -> TaskRun:
+    """Run a task here and now, keeping progress in memory only. Used by the terminal."""
     request = request.strip()
     if not 1 <= len(request) <= 10_000:
         raise AppError("BAD_REQUEST", "The request must have 1 to 10,000 characters.")
     policy = load_yaml("policy.yaml")
-    client = client or make_client(mode, policy)
     task_id = str(uuid4())
-    usage = UsageTracker()
-    files = FileStore(workspace / task_id)
-    if mode == "fake":
-        search = search_fixture
-    elif wikipedia_contact:
-        search = make_wikipedia_search(wikipedia_contact)
-    else:
-        search = None
-        emit("Note: search is off. Set WIKIPEDIA_CONTACT in .env to turn it on.")
-    registry = build_registry(search)
-    deps = Dependencies(
-        llm=ModelRouter(client, load_yaml("models.yaml")[mode], usage),
-        registry=registry,
-        files=files,
+    deps = build_dependencies(
+        mode=mode,
         policy=policy,
+        client=client or make_client(mode, policy),
+        folder=workspace / task_id,
+        wikipedia_contact=wikipedia_contact,
         emit=emit,
     )
     graph = build_graph(deps, InMemorySaver())
@@ -118,4 +144,4 @@ def run_task(
             "recursion_limit": policy["graph"]["recursion_limit"],
         },
     )
-    return TaskRun(task_id, state, usage, registry, files)
+    return TaskRun(task_id, state, deps.llm.usage, deps.registry, deps.files)

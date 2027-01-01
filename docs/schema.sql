@@ -1,5 +1,5 @@
 -- Agent Orchestration System: application schema (PostgreSQL 16+)
--- Explained in DATABASE.md. Turn this into the first Alembic migration.
+-- Explained in DATABASE.md. Shows the current schema: all migrations in backend/migrations together.
 -- LangGraph's own checkpoint tables are created by PostgresSaver.setup() in the
 -- separate "langgraph" schema and must never be edited by application code.
 
@@ -36,6 +36,7 @@ CREATE TABLE tasks (
     total_tokens          bigint NOT NULL DEFAULT 0,
     human_wait_ms         bigint NOT NULL DEFAULT 0,
     result                text,
+    result_details        jsonb,                             -- sources, and whether the reviewer approved
     error_code            text,
     error_message         text,
     replay_of_task_id     uuid REFERENCES tasks(id) ON DELETE SET NULL,

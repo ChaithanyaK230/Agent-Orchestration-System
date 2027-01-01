@@ -583,10 +583,12 @@ components:
               cost_usd: {type: [number, 'null']}
     TaskResult:
       type: object
-      required: [task_id, content, sources, artifacts]
+      required: [task_id, content, approved, sources, artifacts]
       properties:
         task_id: {type: string, format: uuid}
         content: {type: string, description: Markdown. Treat as untrusted}
+        approved: {type: boolean, description: False means the reviewer still had objections}
+        review_feedback: {type: [string, 'null'], description: The objections when not approved}
         sources:
           type: array
           items:

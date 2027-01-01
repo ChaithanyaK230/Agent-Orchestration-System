@@ -43,6 +43,12 @@ def for_reader(output: dict[str, Any]) -> dict[str, Any]:
     return {k: output[k] for k in ("content", "evidence", "files")}
 
 
+def with_run(step: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """Add what happened in the current attempt to the step's history."""
+    runs, attempt = step.get("runs", {}), str(step["attempt"])
+    return {"runs": {**runs, attempt: {**runs.get(attempt, {}), **changes}}}
+
+
 class Nodes:
     def __init__(self, deps: Dependencies):
         self.d = deps
@@ -88,16 +94,22 @@ class Nodes:
                 attempt=attempt,
                 llm=self.d.llm,
                 registry=self.d.registry,
-                context=ToolContext(agent=step.agent, step_key=key, files=self.d.files),
+                context=ToolContext(step.agent, key, self.d.files, attempt),
                 max_tool_calls=self.d.policy["steps"]["max_tool_calls"],
             )
         except (StepError, LLMTransientError) as error:
             self.d.emit(f"[{key}] failed: {error.message}")
-            return {"steps": {key: self._after_failure(attempt, error.message)}}
+            run = {"status": "failed", "error": error.as_dict()}
+            return {"steps": {key: self._after_failure(current, error.message, run)}}
         self.d.emit(f"[{key}] finished: {output['decision_summary']}")
-        return {"steps": {key: {"status": "IN_REVIEW", "output": output}}}
+        runs = with_run(current, {"status": "running", "output": output})
+        return {"steps": {key: {"status": "IN_REVIEW", "output": output, **runs}}}
 
-    def _after_failure(self, attempt: int, feedback: str, **extra: Any) -> dict[str, Any]:
+    def _after_failure(
+        self, step: dict[str, Any], feedback: str, run: dict[str, Any], **extra: Any
+    ) -> dict[str, Any]:
+        attempt = step["attempt"]
+        extra |= with_run(step, run)
         if attempt >= self.d.policy["steps"]["max_attempts"]:
             return {"status": "NEEDS_HUMAN", "feedback": feedback, **extra}
         return {"status": "PENDING", "attempt": attempt + 1, "feedback": feedback, **extra}
@@ -125,12 +137,16 @@ class Nodes:
             )
             if result.accepted:
                 self.d.emit(f"[{key}] accepted by reviewer (score {result.score:.2f})")
-                updates[key] = {"status": "ACCEPTED", "score": result.score, "feedback": None}
+                updates[key] = {
+                    "status": "ACCEPTED",
+                    "score": result.score,
+                    "feedback": None,
+                    **with_run(step, {"status": "succeeded", "score": result.score}),
+                }
             else:
                 self.d.emit(f"[{key}] sent back by reviewer: {result.feedback}")
-                updates[key] = self._after_failure(
-                    step["attempt"], result.feedback, score=result.score
-                )
+                run = {"status": "rejected", "score": result.score, "feedback": result.feedback}
+                updates[key] = self._after_failure(step, result.feedback, run, score=result.score)
         return {"steps": updates}
 
     @stops_task
