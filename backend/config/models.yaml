@@ -1,0 +1,11 @@
+# Which model each role uses. Change models here, never in code.
+#   default: normal choice    low: steps the plan marks as low complexity    retry: second attempt
+claude_cli:
+  supervisor: {default: claude-opus-5-6}
+  # No "low" choice: in testing, Haiku often tried to call our tools as built-in functions.
+  specialist: {default: claude-sonnet-5-6, retry: claude-opus-5-6}
+  reviewer: {default: claude-sonnet-5-6}
+fake:
+  supervisor: {default: fake}
+  specialist: {default: fake}
+  reviewer: {default: fake}
