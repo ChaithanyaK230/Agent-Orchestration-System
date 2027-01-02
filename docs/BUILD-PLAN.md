@@ -74,7 +74,8 @@ uv run python -m celery -A app.workers.celery_app worker    # runs the agents
 
 **1C: more tools and API keys**
 
-- [ ] `db_query`, `http_request`, and `code_exec` with the sandbox
+- [x] `code_exec` with the sandbox. Build it once from the project folder: `docker build -t aos-sandbox sandbox`
+- [ ] `db_query` and `http_request`
 - [ ] API-key providers (`live` mode), fallback, budget
 - [ ] Separate database roles (DATABASE.md §7). Until then everything uses `app`
 

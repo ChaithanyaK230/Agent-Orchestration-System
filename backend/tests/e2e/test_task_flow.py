@@ -156,3 +156,31 @@ def test_claiming_a_file_was_saved_is_not_enough(run):
     script = single_step("coder", a1t0=finish("Saved it!"), a2t0=finish("Saved it!"))
     script["plan", "", 1, 0]["steps"][0]["expected_output"] = {"format": "file"}
     assert "must save a file" in run(script)[0].state["failure"]["message"]
+
+
+def test_code_runs_are_shown_to_the_reviewer(tmp_path):
+    call = {"action": "use_tool", "tool": "code_exec", "arguments": {"code": "print(1)"}}
+    script = single_step("coder", a1t0=call, a1t1=finish("Tested."))
+    for run_code, seen in (
+        (lambda data, context: {"exit_code": 0, "output": "ran fine"}, "ran fine"),
+        (None, "TOOL_UNKNOWN"),
+    ):
+        client = FakeLLM(script)
+        run_task("x", mode="fake", workspace=tmp_path, client=client, run_code=run_code)
+        act = next(r for r in client.requests if r.purpose == "act" and r.turn == 1)
+        assert seen in act.prompt
+        for purpose in ("review", "synthesize", "final_review"):
+            prompt = next(r for r in client.requests if r.purpose == purpose).prompt
+            assert "code_runs" in prompt and ("ran fine" in prompt) == bool(run_code)
+
+
+def test_saved_files_are_shown_to_every_later_stage(run):
+    write = {
+        "action": "use_tool",
+        "tool": "file_write",
+        "arguments": {"name": "a.py", "content": "print('inside the file')"},
+    }
+    _, client = run(single_step("coder", a1t0=write, a1t1=finish("Saved.")))
+    for purpose in ("review", "synthesize", "final_review"):
+        request = next(r for r in client.requests if r.purpose == purpose)
+        assert "inside the file" in request.prompt

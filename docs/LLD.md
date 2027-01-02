@@ -66,7 +66,7 @@ Secrets come from environment variables through `pydantic-settings`. Everything 
 |---|---|---|
 | `DATABASE_URL` | `postgresql+psycopg://app:...@postgres/app` | API, workers, dispatcher, scheduler |
 | `ANALYTICS_DATABASE_URL` | a SELECT-only role on the demo data | Worker (`db_query`) |
-| `REDIS_URL`, `CHROMA_URL`, `SANDBOX_URL` | `redis://redis:6379/0` | Workers |
+| `REDIS_URL`, `CHROMA_URL`, `SANDBOX_URL` (Phase 5) | `redis://redis:6379/0` | Workers |
 | `LLM_MODE` | `fake`, `claude_cli` or `live` | Workers and the terminal |
 | `WIKIPEDIA_CONTACT` | your email, website or wiki username | `web_search` with Wikipedia |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SEARCH_API_KEY` | optional when `fake` | API (LLM keys only), workers |
@@ -394,13 +394,16 @@ class ToolSpec:
 
 ### 7.3 Sandbox
 
-A separate container that accepts `POST /run {code, files}` from workers only.
+`tools/sandbox.py` starts a new container for every run with `docker run --rm` and sends it the code through stdin.
 
-- Each run gets a new temporary folder and process: 30 s, 512 MB, 1 CPU, 64 processes, 1 MB of output.
-- The container has a read-only filesystem, a non-root user, all capabilities dropped, no environment secrets, and an internal-only network.
-- Workers never mount the Docker socket, because that would give them control of the host.
+- Limits: 30 s, 512 MB, 1 CPU, 64 processes, 20 KB of output.
+- The container has a read-only filesystem apart from a 64 MB temporary folder, a non-root user, all capabilities dropped, none of our environment variables, and no network.
+- Without Docker or the `aos-sandbox` image, `code_exec` is left out of the agents' tools. It is also left out in `fake` mode.
+- Every run is shown to the reviewer, so a false "I tested it" can be caught.
+- Code can only return text. Charts and other files it makes are thrown away for now.
+- This works because the worker runs directly on the PC. A worker inside Docker (Phase 5) must not get the Docker socket, because that would give it control of the host, so that setup needs a separate runner service.
 
-**Limitation:** runs share a kernel and one container. That suits a demo with trusted users. Use gVisor or microVMs for untrusted ones.
+**Limitation:** runs share the host's kernel. That suits a demo with trusted users. Use gVisor or microVMs for untrusted ones.
 
 ### 7.4 Executing a sensitive action once
 

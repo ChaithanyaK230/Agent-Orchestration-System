@@ -92,6 +92,12 @@ def review_work(
         f"<evidence>\n{as_data(evidence)}\n</evidence>\n\n"
         f"<work>\n{as_data(output['content'])}\n</work>"
     )
+    if "code_runs" in output:
+        prompt += (
+            "\n\nRecorded by the system, not claimed by the agent. An empty list means none.\n"
+            f"<saved_files>\n{as_data(output['files'])}\n</saved_files>\n"
+            f"<code_runs>\n{as_data(output['code_runs'])}\n</code_runs>"
+        )
     verdict = llm.complete(
         LLMRequest(
             role="reviewer",

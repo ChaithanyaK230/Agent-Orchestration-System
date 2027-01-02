@@ -25,6 +25,9 @@ class Dependencies:
     emit: Callable[[str], None] = lambda message: None
 
 
+MAX_FILE_TEXT = 20_000
+
+
 def stops_task(node):
     """Turn a known error into a recorded failure. Unknown errors are bugs, so they surface."""
 
@@ -38,11 +41,6 @@ def stops_task(node):
     return wrapper
 
 
-def for_reader(output: dict[str, Any]) -> dict[str, Any]:
-    """What other agents see of an output."""
-    return {k: output[k] for k in ("content", "evidence", "files")}
-
-
 def with_run(step: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
     """Add what happened in the current attempt to the step's history."""
     runs, attempt = step.get("runs", {}), str(step["attempt"])
@@ -52,6 +50,15 @@ def with_run(step: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
 class Nodes:
     def __init__(self, deps: Dependencies):
         self.d = deps
+
+    def _for_reader(self, output: dict[str, Any]) -> dict[str, Any]:
+        """What other agents see of an output, including the text of saved files."""
+        files = [
+            {**f, "text": self.d.files.read(f["file_id"])["content"][:MAX_FILE_TEXT]}
+            for f in output["files"]
+        ]
+        seen = {k: output[k] for k in ("content", "evidence", "code_runs")}
+        return {**seen, "files": files}
 
     @stops_task
     def plan(self, state: TaskState) -> dict:
@@ -89,7 +96,7 @@ class Nodes:
             output = run_specialist(
                 step=step,
                 request=work["request"],
-                inputs={k: for_reader(v) for k, v in work["inputs"].items()},
+                inputs={k: self._for_reader(v) for k, v in work["inputs"].items()},
                 feedback=current.get("feedback"),
                 attempt=attempt,
                 llm=self.d.llm,
@@ -126,7 +133,7 @@ class Nodes:
             result = review_work(
                 purpose="review",
                 task=spec,
-                output=output,
+                output={**output, **self._for_reader(output)},
                 evidence=output["evidence"],
                 inputs={p: state["steps"][p]["output"]["content"] for p in spec["depends_on"]},
                 needs_sources=SPECIALISTS[spec["agent"]].needs_sources,
@@ -153,7 +160,7 @@ class Nodes:
     def synthesize(self, state: TaskState) -> dict:
         round_number = state.get("synthesis_round", 0) + 1
         self.d.emit(f"Supervisor is writing the final answer (draft {round_number})...")
-        outputs = {k: for_reader(s["output"]) for k, s in state["steps"].items()}
+        outputs = {k: self._for_reader(s["output"]) for k, s in state["steps"].items()}
         draft = combine(
             state["request"], outputs, state.get("draft_feedback"), round_number, self.d.llm
         )
@@ -170,7 +177,7 @@ class Nodes:
             task={"user_request": state["request"]},
             output=state["draft"],
             evidence=evidence,
-            inputs={k: s["output"]["content"] for k, s in state["steps"].items()},
+            inputs={k: self._for_reader(s["output"]) for k, s in state["steps"].items()},
             needs_sources=any(cited_ids(o) for o in outputs),
             llm=self.d.llm,
             policy=self.d.policy["review"],

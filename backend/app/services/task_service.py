@@ -16,8 +16,10 @@ from app.llm.providers import ClaudeCliClient, LLMClient
 from app.llm.router import LLMCall, ModelRouter
 from app.orchestration.graph import build_graph
 from app.orchestration.nodes import Dependencies
+from app.tools import sandbox
 from app.tools.files import FileReadInput, FileStore, FileWriteInput
 from app.tools.registry import ToolRegistry, ToolSpec
+from app.tools.sandbox import CodeInput, CodeRunner, sandbox_is_ready
 from app.tools.web_search import SearchInput, make_wikipedia_search, search_fixture
 
 
@@ -30,7 +32,11 @@ class TaskRun:
     files: FileStore
 
 
-def build_registry(search: Callable[..., dict[str, Any]] | None, **hooks: Any) -> ToolRegistry:
+def build_registry(
+    search: Callable[..., dict[str, Any]] | None,
+    run_code: CodeRunner | None = None,
+    **hooks: Any,
+) -> ToolRegistry:
     search_tools = [
         ToolSpec(
             name="web_search",
@@ -45,9 +51,24 @@ def build_registry(search: Callable[..., dict[str, Any]] | None, **hooks: Any) -
         for search in [search]
         if search
     ]
+    code_tools = [
+        ToolSpec(
+            name="code_exec",
+            description="Runs Python 3.13 with the standard library only and returns what it "
+            "prints. No internet, 30 seconds, and every run starts empty.",
+            input_model=CodeInput,
+            agents=frozenset({"analyst", "coder"}),
+            handler=run_code,
+            rate_limit_per_minute=10,
+            timeout_s=90,  # the sandbox has its own, shorter limits
+        )
+        for run_code in [run_code]
+        if run_code
+    ]
     return ToolRegistry(
         [
             *search_tools,
+            *code_tools,
             ToolSpec(
                 name="file_write",
                 description="Saves a new text file for the user.",
@@ -93,6 +114,7 @@ def build_dependencies(
     emit: Callable[[str], None],
     guard: Callable[[], None] = lambda: None,
     on_llm_call: Callable[[LLMCall], None] = lambda call: None,
+    run_code: CodeRunner | None = None,
     **registry_hooks: Any,
 ) -> Dependencies:
     """The same agent team for the terminal and the worker."""
@@ -103,10 +125,18 @@ def build_dependencies(
     else:
         search = None
         emit("Note: search is off. Set WIKIPEDIA_CONTACT in .env to turn it on.")
+    if run_code is None and mode != "fake":
+        if sandbox_is_ready():
+            run_code = sandbox.run_code
+        else:
+            emit(
+                "Note: agents cannot run code. Start Docker and build the sandbox once: "
+                "docker build -t aos-sandbox sandbox"
+            )
     models = load_yaml("models.yaml")[mode]
     return Dependencies(
         llm=ModelRouter(client, models, UsageTracker(), on_llm_call, guard),
-        registry=build_registry(search, guard=guard, **registry_hooks),
+        registry=build_registry(search, run_code, guard=guard, **registry_hooks),
         files=FileStore(folder),
         policy=policy,
         emit=emit,
@@ -121,6 +151,7 @@ def run_task(
     emit: Callable[[str], None] = lambda message: None,
     client: LLMClient | None = None,
     wikipedia_contact: str = "",
+    run_code: CodeRunner | None = None,
 ) -> TaskRun:
     """Run a task here and now, keeping progress in memory only. Used by the terminal."""
     request = request.strip()
@@ -135,6 +166,7 @@ def run_task(
         folder=workspace / task_id,
         wikipedia_contact=wikipedia_contact,
         emit=emit,
+        run_code=run_code,
     )
     graph = build_graph(deps, InMemorySaver())
     state = graph.invoke(

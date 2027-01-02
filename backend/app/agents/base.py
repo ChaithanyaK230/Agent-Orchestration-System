@@ -58,6 +58,7 @@ class AgentDefinition:
     needs_sources: bool = False
 
 
+MAX_RUN_TEXT = 20_000  # for the copy shown to other agents
 TOOL_PROTOCOL = """
 How to use tools:
 Your reply is read by a program, which runs tools for you. The tools listed in the task are not
@@ -146,6 +147,7 @@ def run_specialist(
     prompt = _first_prompt(step, request, inputs, feedback, registry)
     evidence: list[dict[str, Any]] = []
     files: list[dict[str, Any]] = []
+    code_runs: list[dict[str, Any]] = []  # lets the reviewer check claims such as "tested"
 
     for turn in range(max_tool_calls + 1):
         if turn == max_tool_calls:
@@ -180,6 +182,7 @@ def run_specialist(
                 "cited_sources": reply.cited_sources,
                 "evidence": list(known.values()),
                 "files": files,
+                "code_runs": code_runs,
                 "confidence": reply.confidence,
                 "decision_summary": reply.decision_summary,
             }
@@ -199,6 +202,8 @@ def run_specialist(
                 result = {"results": evidence[len(evidence) - len(result["results"]) :]}
             if "file_id" in result and spec.name == "file_write":
                 files.append(result)
+            if spec.name == "code_exec":
+                code_runs.append({"code": reply.arguments["code"][:MAX_RUN_TEXT], **result})
             outcome: dict[str, Any] = {"ok": True, "result": result}
         except ToolError as error:
             outcome = {"ok": False, "error": error.as_dict()}
